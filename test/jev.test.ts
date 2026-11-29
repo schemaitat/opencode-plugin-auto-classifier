@@ -179,3 +179,62 @@ test("exposes the resolved model and endpoint", () => {
   assert.equal(cls.model, "custom")
   assert.equal(cls.endpoint, "https://example.test")
 })
+
+// System One (Ollama, Clef) answers a `score` question with the
+// probability-weighted level index, 0..4 across five levels, plus a full
+// probabilities map. Clamping 3.9 to 1.0 would report every command at "Low"
+// or above as 100% risk.
+const CLEF_BODY = {
+  model: "clef",
+  answers: {
+    category: { choice: "write", confidence: 0.85, probabilities: { read: 0.01, write: 0.93 } },
+    risk: {
+      score: 2.96,
+      confidence: 0.87,
+      legend: { "0": "Safe", "1": "Low", "2": "Moderate", "3": "High", "4": "Critical" },
+      probabilities: { "0": 0.01, "1": 0.02, "2": 0.06, "3": 0.79, "4": 0.12 },
+    },
+    destructive: { noul: 0.96 },
+    secret_exposure: { noul: 0.01 },
+  },
+}
+
+test("normalises a level-index score when the answer carries probabilities", async () => {
+  const c = classifierReturning(CLEF_BODY)
+  const result = await c.cls.classify("rm -rf ./build")
+  // 2.96 / (5 - 1) = 0.74, not a clamp to 1.0.
+  assert.equal(result.risk, 0.74)
+  assert.equal(result.riskLegend, "High")
+})
+
+test("reads a low index as low risk rather than a probability", async () => {
+  const c = classifierReturning({
+    ...CLEF_BODY,
+    answers: {
+      ...CLEF_BODY.answers,
+      risk: { score: 0.22, legend: { "0": "Safe", "4": "Critical" }, probabilities: { "0": 0.8, "1": 0.1, "2": 0.05, "3": 0.03, "4": 0.02 } },
+    },
+  })
+  const result = await c.cls.classify("git status")
+  assert.equal(result.risk, 0.055)
+  assert.equal(result.riskLegend, "Safe")
+})
+
+test("scoreScale 'unit' forces the probability reading", async () => {
+  const c = classifierReturning(CLEF_BODY, {})
+  const forced = createClassifier({
+    scoreScale: "unit",
+    fetch: (async () => new Response(JSON.stringify(CLEF_BODY), { status: 200 })) as unknown as typeof fetch,
+  })
+  assert.equal((await forced.classify("x")).risk, 1)
+  assert.equal((await c.cls.classify("x")).risk, 0.74)
+})
+
+test("scoreScale 'index' forces the index reading", async () => {
+  const forced = createClassifier({
+    scoreScale: "index",
+    fetch: (async () => new Response(JSON.stringify(ANSWER_BODY), { status: 200 })) as unknown as typeof fetch,
+  })
+  // 0.91 / 4 with no probabilities map to derive levels from.
+  assert.equal((await forced.classify("x")).risk, 0.2275)
+})

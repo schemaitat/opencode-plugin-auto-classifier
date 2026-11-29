@@ -49,6 +49,7 @@ export default {
       endpoint: opts.endpoint,
       apiKey: opts.apiKey,
       timeoutMs: opts.timeoutMs,
+      scoreScale: opts.scoreScale,
     })
 
     const log = (...args: unknown[]) => {

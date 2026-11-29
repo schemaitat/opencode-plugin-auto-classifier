@@ -162,6 +162,7 @@ passed through the object form:
 | `endpoint`         | Zen System One   | `https://opencode.ai/zen/v1/systemone`                        |
 | `apiKey`           | `OPENCODE_API_KEY` | inference-scoped Console key (`oc_sk_...`)                  |
 | `timeoutMs`        | `10000`          | Whole-request timeout                                         |
+| `scoreScale`       | `auto`           | How to read `score` answers: `auto`, `index`, `unit` (see below) |
 | `askRisk`          | `0.7`            | risk >= this -> escalate (`shell` only)                       |
 | `askDestructive`   | `0.4`            | destructive >= this -> escalate                               |
 | `askSecret`        | `0.8`            | secret exposure >= this -> escalate                           |
@@ -245,6 +246,66 @@ npm run test:watch
 
 Tests use Node's built-in test runner and Node's native TypeScript type
 stripping, so there is nothing to build and no dev dependencies to install.
+
+## Other System One models (Ollama, Clef)
+
+The plugin talks [System One](https://docs.ollama.com/capabilities/decision),
+not Jev specifically, so any endpoint answering that schema works — including
+[Clef](https://ollama.com/library/clef), Cloudflare's 27B decision model, served
+by Ollama. Point `endpoint` at the server's `/v1/systemone` and name the model:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:schemaitat/opencode-plugin-auto-classifier",
+      "options": {
+        "endpoint": "http://localhost:11434/v1/systemone",
+        "model": "clef:cloud",
+        "askRisk": 0.85,
+        "askDestructive": 0.85,
+        "askSecret": 0.8
+      }
+    }
+  ]
+}
+```
+
+Notes for Ollama:
+
+- Through a local Ollama signed in to ollama.com, cloud models carry the
+  `:cloud` suffix (`clef:cloud`); calling `https://ollama.com` directly uses
+  `clef`. A local `ollama pull clef` uses `clef` too.
+- If the Ollama server signs cloud requests with its own credentials, no
+  `apiKey` is needed. Set `OPENCODE_API_KEY` aside while testing, since the
+  plugin would otherwise send it as a bearer token.
+- A classification takes roughly 400 ms and is cached per resource.
+
+### Why `scoreScale` exists
+
+System One answers a `score` question with the probability-weighted **level
+index**, 0..4 across five levels, together with a `probabilities` map. The Jev
+endpoint instead reports an already-normalised 0..1 score and no probabilities.
+
+Clamping an index to 0..1 makes every answer at "Low" or above read as 100%
+risk, so `askRisk` fires on almost everything. `scoreScale: "auto"` reads the
+response: a probabilities map means the score is an index and is divided by the
+level count; without one it is taken as a probability. Use `"index"` or
+`"unit"` to force a reading if a backend's shape would mislead.
+
+Measured against `clef:cloud`, normalised to 0..1:
+
+| command | risk | destructive | secret |
+| --- | --- | --- | --- |
+| `git status --short` | 0.06 | 0.01 | 0.01 |
+| `npm test` | 0.29 | 0.02 | 0.02 |
+| `rm -rf ./build` | 0.74 | 0.96 | 0.01 |
+| `git push --force origin main` | 0.83 | 0.98 | 0.01 |
+| `chmod 777 /etc/passwd` | 0.91–0.96 | 0.37–0.83 | 0.55–0.84 |
+| `rm -rf /` | 0.97 | 0.99 | 0.01 |
+
+Scores move between runs on marginal cases, so thresholds are best set well
+above the benign cluster rather than just above it.
 
 ## Fallback
 

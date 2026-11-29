@@ -13,6 +13,15 @@
 export const DEFAULT_ENDPOINT = "https://opencode.ai/zen/v1/systemone"
 export const DEFAULT_MODEL = "jev-1.13"
 
+/**
+ * How to read the `score` field of a `score`-type answer.
+ *
+ * "auto" decides from the response: a `probabilities` map means the score is a
+ * level index; without one it is already 0..1. "index" and "unit" force a
+ * reading when the shape would mislead.
+ */
+export type ScoreScale = "auto" | "index" | "unit"
+
 export type JevOptions = {
   /** Model id. Defaults to "jev-1.13" (paid, needs an inference key). */
   model?: string
@@ -22,6 +31,8 @@ export type JevOptions = {
   apiKey?: string
   /** Whole-request timeout in milliseconds. Defaults to 10000. */
   timeoutMs?: number
+  /** How to read `score` answers. Defaults to "auto". */
+  scoreScale?: ScoreScale
   /** Override fetch (used by tests). Defaults to globalThis.fetch. */
   fetch?: typeof fetch
 }
@@ -116,6 +127,45 @@ function clamp01(n: unknown): number {
   return Math.min(1, Math.max(0, v))
 }
 
+type ScoreAnswer = { score?: number; probabilities?: Record<string, number>; legend?: Record<string, string> }
+
+/**
+ * How many levels a `score` answer was measured over, when the response says. A
+ * `probabilities` map gives it directly; a sparse `legend` gives the top level.
+ */
+export function scoreLevels(answer: ScoreAnswer | undefined): number | undefined {
+  const probabilityKeys = answer?.probabilities ? Object.keys(answer.probabilities) : []
+  if (probabilityKeys.length > 1) return probabilityKeys.length
+  const legendKeys = answer?.legend
+    ? Object.keys(answer.legend).map(Number).filter((n) => Number.isFinite(n))
+    : []
+  if (legendKeys.length > 1) return Math.max(...legendKeys) + 1
+  return undefined
+}
+
+/**
+ * Normalise a `score` answer to 0..1.
+ *
+ * System One answers a `score` question with the probability-weighted *level
+ * index* — 0..4 across five levels — alongside a `probabilities` map. The Jev
+ * endpoint reports an already-normalised 0..1 score and omits the map, so
+ * clamping it is correct there. Reading the index as a probability makes every
+ * answer at "Low" or above look like 100% risk.
+ *
+ * "auto" picks from the response shape, so both endpoints work unchanged;
+ * "index" and "unit" force a reading when the shape is misleading.
+ */
+export function normaliseScore(answer: ScoreAnswer | undefined, mode: ScoreScale = "auto"): number {
+  // Only a probabilities map proves the score is an index. A legend alone does
+  // not: the Jev endpoint sends a sparse legend with an already-normalised
+  // score, so keying detection on the legend would divide 0.91 into 0.23.
+  const probabilityLevels = answer?.probabilities ? Object.keys(answer.probabilities).length : 0
+  const scale = mode === "auto" ? (probabilityLevels > 1 ? "index" : "unit") : mode
+  if (scale === "unit") return clamp01(answer?.score)
+  const levels = probabilityLevels > 1 ? probabilityLevels : (scoreLevels(answer) ?? 5)
+  return clamp01(Number(answer?.score ?? 0) / Math.max(1, levels - 1))
+}
+
 type FetchLike = typeof fetch
 
 /**
@@ -128,6 +178,7 @@ export function createClassifier(options: JevOptions = {}) {
   const endpoint = options.endpoint ?? DEFAULT_ENDPOINT
   const apiKey = options.apiKey ?? process.env.OPENCODE_API_KEY ?? undefined
   const timeoutMs = options.timeoutMs ?? 10_000
+  const scoreScale = options.scoreScale ?? "auto"
   const doFetch: FetchLike = options.fetch ?? fetch
 
   async function classify(state: string, signal?: AbortSignal): Promise<Classification> {
@@ -171,8 +222,12 @@ export function createClassifier(options: JevOptions = {}) {
         throw new Error(`jev: unexpected response shape: ${text.slice(0, 200)}`)
       }
 
+      const risk = normaliseScore(answers.risk, scoreScale)
+      const levels = scoreLevels(answers.risk) ?? 5
+      // Sparse legends are legitimate ({"0","4"}); index by the band the score
+      // falls in, not by a hardcoded 5-level assumption.
       const riskLegend =
-        answers.risk.legend?.[String(Math.round(clamp01(answers.risk.score) * 4))] ??
+        answers.risk.legend?.[String(Math.round(risk * (levels - 1)))] ??
         answers.risk.legend?.["0"]
 
       return {
@@ -180,7 +235,7 @@ export function createClassifier(options: JevOptions = {}) {
         model: body.model ?? model,
         category: answers.category.choice,
         categoryConfidence: clamp01(answers.category.confidence),
-        risk: clamp01(answers.risk.score),
+        risk,
         riskLegend,
         destructive: clamp01(answers.destructive?.noul),
         secretExposure: clamp01(answers.secret_exposure?.noul),

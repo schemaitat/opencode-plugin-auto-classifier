@@ -14,6 +14,8 @@ export type Options = {
   endpoint?: string
   apiKey?: string
   timeoutMs?: number
+  /** How to read `score` answers: "auto" (default), "index" or "unit". */
+  scoreScale?: "auto" | "index" | "unit"
   askRisk?: number
   askDestructive?: number
   askSecret?: number
@@ -39,6 +41,7 @@ export type Decision = {
 export const DEFAULTS = {
   model: "jev-1.13",
   timeoutMs: 10_000,
+  scoreScale: "auto" as "auto" | "index" | "unit",
   askRisk: 0.7,
   askDestructive: 0.4,
   askSecret: 0.8,
